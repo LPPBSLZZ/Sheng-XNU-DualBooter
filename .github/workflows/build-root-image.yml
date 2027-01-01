@@ -71,10 +71,12 @@ jobs:
           curl -fsSL "$ASSET_URL" -o /tmp/ipsw.tar.gz
           mkdir -p /tmp/ipsw-bin
           tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw-bin
-          find /tmp/ipsw-bin -maxdepth 3 -type f | head -n 20
-          sudo install -m 0755 "$(find /tmp/ipsw-bin -type f -name ipsw | head -n 1)" /usr/local/bin/ipsw
+          IPSW_BIN="$(find /tmp/ipsw-bin -type f -name ipsw -print -quit)"
+          echo "ipsw binary: $IPSW_BIN"
+          test -n "$IPSW_BIN"
+          sudo install -m 0755 "$IPSW_BIN" /usr/local/bin/ipsw
           ipsw version || ipsw --version || true
-          lzfse -h 2>&1 | head -n 2 || true
+          lzfse -h >/dev/null 2>&1 || true
 
       - name: Free runner disk space
         run: |
@@ -121,7 +123,7 @@ jobs:
           rm -f unixnu-root.img.raw.zst
           (cd root-parts && sha256sum root.zst.part-* > SHA256SUMS)
           cp root-parts/SHA256SUMS unixnu-root.parts.sha256
-          ls -lh root-parts | head -n 40
+          ls -lh root-parts
           df -h /
 
       - name: Upload compressed root image parts
