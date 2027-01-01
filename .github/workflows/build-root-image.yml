@@ -1,0 +1,137 @@
+name: build-unixnu-root
+
+on:
+  workflow_dispatch:
+    inputs:
+      partition_gib:
+        description: "unixnu GPT partition size in GiB (must match device partition and package-dualboot input)"
+        required: true
+        default: "500"
+        type: string
+      unixnu_ref:
+        description: "UniXNU core commit/ref (pinned by default)"
+        required: false
+        default: "0f4949e0e7edfdda2d2484a9bd519c00f40348d9"
+        type: string
+      unixnu_sheng_ref:
+        description: "UniXNU-sheng commit/ref (pinned by default)"
+        required: false
+        default: "d08f67e108e3a123ad42b42c308fbc417da20951"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  root:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out dual-boot tools
+        uses: actions/checkout@v4
+
+      - name: Check out UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out UniXNU-sheng device repository
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ inputs.unixnu_sheng_ref }}
+          path: UniXNU-sheng
+          submodules: recursive
+
+      - name: Show disk before setup
+        run: df -h /
+
+      - name: Install Linux dependencies (lzfse, ipsw, openssl headers)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libssl-dev cmake git curl jq zstd ca-certificates unzip
+          git clone --depth 1 https://github.com/lzfse/lzfse.git /tmp/lzfse
+          cmake -S /tmp/lzfse -B /tmp/lzfse-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/lzfse-build -j"$(nproc)"
+          sudo cmake --install /tmp/lzfse-build
+          command -v lzfse
+          ASSET_URL=$(curl -fsSL \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/blacktop/ipsw/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^ipsw_[0-9].*linux_x86_64\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
+          test -n "$ASSET_URL"
+          echo "ipsw asset: $ASSET_URL"
+          curl -fsSL "$ASSET_URL" -o /tmp/ipsw.tar.gz
+          mkdir -p /tmp/ipsw-bin
+          tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw-bin
+          find /tmp/ipsw-bin -maxdepth 3 -type f | head -n 20
+          sudo install -m 0755 "$(find /tmp/ipsw-bin -type f -name ipsw | head -n 1)" /usr/local/bin/ipsw
+          ipsw version || ipsw --version || true
+          lzfse -h 2>&1 | head -n 2 || true
+
+      - name: Free runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/lib/jvm /opt/microsoft/msedge \
+            /opt/google /usr/local/share/chromium /usr/local/lib/node_modules \
+            /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-sam-cli \
+            /opt/conda /usr/local/share/geckodriver /usr/local/share/selenium 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Apply Linux portability patches
+        run: python3 tools/actions_linux_patch.py UniXNU
+
+      - name: Build raw macOS root image
+        env:
+          PARTITION_GIB: ${{ inputs.partition_gib }}
+        run: |
+          set -euo pipefail
+          python3 tools/make_unixnu_root.py \
+            --unixnu UniXNU --device UniXNU-sheng \
+            --partition-gib "$PARTITION_GIB" --raw --output unixnu-root.img.raw
+          ls -lh unixnu-root.img.raw
+          sha256sum unixnu-root.img.raw | tee unixnu-root.raw.sha256
+          df -h /
+
+      - name: Show disk after build
+        if: always()
+        run: |
+          df -h / || true
+          du -sh unixnu-root.img.raw UniXNU/out UniXNU-sheng/.cache 2>/dev/null || true
+
+      - name: Compress and split raw image for download
+        run: |
+          set -euo pipefail
+          rm -rf UniXNU/out UniXNU-sheng/.cache /tmp/lzfse /tmp/lzfse-build /tmp/ipsw-bin /tmp/ipsw.tar.gz 2>/dev/null || true
+          df -h /
+          zstd -T0 -6 --rm unixnu-root.img.raw -o unixnu-root.img.raw.zst
+          ls -lh unixnu-root.img.raw.zst
+          mkdir -p root-parts
+          split -b 1800M -d -a 3 unixnu-root.img.raw.zst root-parts/root.zst.part-
+          rm -f unixnu-root.img.raw.zst
+          (cd root-parts && sha256sum root.zst.part-* > SHA256SUMS)
+          cp root-parts/SHA256SUMS unixnu-root.parts.sha256
+          ls -lh root-parts | head -n 40
+          df -h /
+
+      - name: Upload compressed root image parts
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-root-${{ inputs.partition_gib }}g-raw-zst
+          path: |
+            root-parts/root.zst.part-*
+            root-parts/SHA256SUMS
+            unixnu-root.raw.sha256
+            unixnu-root.parts.sha256
+          retention-days: 2
+          if-no-files-found: error
