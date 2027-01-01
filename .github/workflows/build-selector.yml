@@ -1,0 +1,36 @@
+name: build-selector
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selector:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM
+        run: brew install llvm
+
+      - name: Build selector
+        run: |
+          set -euo pipefail
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          make -C . selector LLVM_BIN="$LLVM_BIN" AARCH64_CC="$LLVM_BIN/clang"
+          ls -l firmware/selector/build/selector.bin
+          shasum -a 256 firmware/selector/build/selector.bin | tee selector.bin.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selector-bin
+          path: |
+            firmware/selector/build/selector.bin
+            selector.bin.sha256
+          retention-days: 2
+          if-no-files-found: error
