@@ -8,23 +8,26 @@ permissions:
 
 jobs:
   selector:
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM
-        run: brew install llvm
+      - name: Install LLVM/clang
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm lld make
 
       - name: Build selector
         run: |
           set -euo pipefail
-          LLVM_BIN="$(brew --prefix llvm)/bin"
+          LLVM_BIN="$(dirname "$(readlink -f "$(command -v clang)")")"
+          echo "LLVM_BIN=$LLVM_BIN"
+          "$LLVM_BIN/clang" --version
           make -C . selector LLVM_BIN="$LLVM_BIN" AARCH64_CC="$LLVM_BIN/clang"
           ls -l firmware/selector/build/selector.bin
-          shasum -a 256 firmware/selector/build/selector.bin | tee selector.bin.sha256
+          sha256sum firmware/selector/build/selector.bin | tee selector.bin.sha256
 
       - uses: actions/upload-artifact@v4
         with:
