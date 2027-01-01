@@ -1,0 +1,21 @@
+name: probe-macos15
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Probe runner
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          ls /Applications | grep -i xcode || true
+          df -h /
+          sysctl -n hw.memsize || true
